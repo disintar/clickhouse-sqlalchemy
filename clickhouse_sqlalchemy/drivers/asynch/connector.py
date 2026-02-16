@@ -1,31 +1,23 @@
 import asyncio
 
 from sqlalchemy.engine.interfaces import AdaptedConnection
-from sqlalchemy.util.concurrency import await_only
 
 
 class AsyncAdapt_asynch_cursor:
     __slots__ = (
         '_adapt_connection',
         '_connection',
-        'await_',
         '_cursor',
         '_rows'
     )
 
     def __init__(self, adapt_connection):
         self._adapt_connection = adapt_connection
-        self._connection = adapt_connection._connection  # noqa
-        self.await_ = adapt_connection.await_
-
-        cursor = self._connection.cursor()
-
-        self._cursor = self.await_(cursor.__aenter__())
-        self._rows = []
+        self._connection = adapt_connection._connection
 
     @property
     def _execute_mutex(self):
-        return self._adapt_connection._execute_mutex  # noqa
+        return self._adapt_connection._execute_mutex
 
     @property
     def description(self):
@@ -48,13 +40,10 @@ class AsyncAdapt_asynch_cursor:
         return self._cursor.lastrowid
 
     def close(self):
-        # note we aren't actually closing the cursor here,
-        # we are just letting GC do it.   to allow this to be async
-        # we would need the Result to change how it does "Safe close cursor".
-        self._rows[:] = []  # noqa
+        self._rows[:] = []
 
     def execute(self, operation, params=None, context=None):
-        return self.await_(self._execute_async(operation, params, context))
+        return self._execute_async(operation, params, context)
 
     async def _execute_async(self, operation, params, context):
         async with self._execute_mutex:
@@ -63,12 +52,11 @@ class AsyncAdapt_asynch_cursor:
                 args=params,
                 context=context
             )
-
             self._rows = list(await self._cursor.fetchall())
             return result
 
     def executemany(self, operation, params=None, context=None):
-        return self.await_(self._executemany_async(operation, params, context))
+        return self._executemany_async(operation, params, context)
 
     async def _executemany_async(self, operation, params, context):
         async with self._execute_mutex:
@@ -143,16 +131,14 @@ class AsyncAdapt_asynch_dbapi:
         ):
             setattr(self, name, getattr(self.asynch.errors, name))
 
-    def connect(self, *args, **kwargs) -> 'AsyncAdapt_asynch_connection':
-        return AsyncAdapt_asynch_connection(
-            self,
-            self.asynch.connection.Connection(*args, **kwargs)
-        )
+    async def connect(self, *args, **kwargs) -> 'AsyncAdapt_asynch_connection':
+        connection = self.asynch.Connection(*args, **kwargs)
+        await connection.__aenter__()
+        return AsyncAdapt_asynch_connection(self, connection)
 
 
 class AsyncAdapt_asynch_connection(AdaptedConnection):
-    await_ = staticmethod(await_only)
-    __slots__ = ('dbapi', '_execute_mutex')
+    __slots__ = ('dbapi', '_connection', '_execute_mutex')
 
     def __init__(self, dbapi, connection):
         self.dbapi = dbapi
@@ -160,7 +146,7 @@ class AsyncAdapt_asynch_connection(AdaptedConnection):
         self._execute_mutex = asyncio.Lock()
 
     def ping(self, reconnect):
-        return self.await_(self._ping_async())
+        return self._ping_async()
 
     async def _ping_async(self):
         async with self._execute_mutex:
@@ -170,16 +156,16 @@ class AsyncAdapt_asynch_connection(AdaptedConnection):
         return self._connection.character_set_name()
 
     def autocommit(self, value):
-        self.await_(self._connection.autocommit(value))
+        self._connection.autocommit(value)
 
     def cursor(self, server_side=False):
         return AsyncAdapt_asynch_cursor(self)
 
     def rollback(self):
-        self.await_(self._connection.rollback())
+        return self._connection.rollback()
 
     def commit(self):
-        self.await_(self._connection.commit())
+        return self._connection.commit()
 
     def close(self):
-        self.await_(self._connection.close())
+        return self._connection.close()

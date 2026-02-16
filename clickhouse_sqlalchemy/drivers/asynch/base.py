@@ -1,4 +1,5 @@
 import asynch
+from asynch import Pool
 
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.pool import AsyncAdaptedQueuePool
